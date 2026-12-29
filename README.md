@@ -50,7 +50,7 @@ The installer checks this first and changes nothing if your system is not compat
 Open a terminal inside the desktop and paste:
 
 ```bash
-cd ~ && curl -fLO https://github.com/anderson1817/quantum-arch-liquid-crystal/releases/download/v5.2-beta/quantum-liquid-crystal.tar.gz
+cd ~ && curl -fLO https://github.com/anderson1817/quantum-arch-liquid-crystal/releases/download/v5.2/quantum-liquid-crystal.tar.gz
 tar -xzf quantum-liquid-crystal.tar.gz
 bash quantum-liquid-crystal/instalar.sh
 ```
