@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=Quantum Cristal
+Description=Pantalla de inicio de Quantum Linux con vidrio (Cristal)
+Author=Cristal, sobre el tema de Quantum Linux
+License=GPL-3.0-or-later
+Type=sddm-theme
+Version=1.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=quantum-cristal
+Theme-API=2.0
+QtVersion=6
