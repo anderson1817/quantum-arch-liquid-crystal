@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Quantum Glass by Root: la shell de vidrio para Quantum Linux 3.0. Sin sudo. No toca /etc/xdg, PAM ni hooks.
+# uso: quantum-glass aplicar | restaurar | estado | medir | informe | rescate
+set -u
+NOMBRE=quantum-glass; TITULO="Quantum Glass"; AUTOR="by Root"
+VIEJO=orbita                        # así se llamó en las betas; adentro, el módulo QML conserva ese nombre
+CAPA=6.0-rc3
+# versiones probadas de quantum-shell: versión y huella del paquete oficial
+PROBADAS="1.0.0-117 4dce5dd83879a8d5b525100ab0d2787b0c231be7e52975a0f69fe5de559e933a"
+REPO=https://github.com/QuantumLinux-arch/quantum-repo/releases/download/x86_64
+
+C=${XDG_CONFIG_HOME:-$HOME/.config}; Q=$C/quickshell/quantum; INI=$C/quantum/wayfire-user.ini; AJ=$C/quantum/settings.json
+SYS=${ORBITA_SISTEMA:-/etc/xdg/quickshell/quantum}; BIN=$HOME/.local/bin; YO=$BIN/$NOMBRE; CR=$BIN/quantum-cristal
+DATOS=${XDG_DATA_HOME:-$HOME/.local/share}/$NOMBRE; R=$HOME/respaldos-quantum/$NOMBRE; SELLO=.$NOMBRE
+AQUI=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+no(){ echo "✗ $*" >&2; exit 1; }
+si(){ echo "✓ $*"; }
+ver(){ pacman -Q quantum-shell 2>/dev/null | cut -d' ' -f2; }
+huella(){ awk -v v="$1" '$1==v{print $2}' <<<"$PROBADAS"; }
+enescritorio(){ [ -n "${WAYLAND_DISPLAY:-}" ]; }
+lacapa(){ [ -f "${1:-$Q}/$SELLO" ] || [ -f "${1:-$Q}/.$VIEJO" ]; }
+base_de(){ awk '$1=="base"{print $2; exit}' "$Q/$SELLO" "$Q/.$VIEJO" 2>/dev/null; }
+viva(){ timeout 5 qs -c quantum ipc show 2>/dev/null | grep -q '^target shell'; }
+cristal(){ timeout 5 qs -c quantum ipc call cristal estado 2>/dev/null | grep '^{' | head -1; }
+cierra(){ timeout 8 qs kill -c quantum >/dev/null 2>&1; for _ in 1 2 3 4 5 6 7 8; do pgrep -x "qs|quickshell" >/dev/null || break; sleep 1; done; sleep 1; }
+abre(){ setsid -f quantum-shell-start >/dev/null 2>&1 </dev/null 8>&-; for _ in $(seq "${ORBITA_ESPERA:-30}"); do sleep 2; viva && return 0; done; return 1; }
+firme(){ sleep "${ORBITA_FIRME:-15}"; viva; }   # 15 s después sigue en pie
+candado(){ exec 8>"${XDG_RUNTIME_DIR:-/tmp}/$NOMBRE.lock"; flock -n 8 || no "$NOMBRE ya está trabajando."; }
+menu_seguro(){ [ -f "$AJ" ] && grep -q '"launcher": *"pulsar"' "$AJ" && sed -i 's/\("launcher": *\)"pulsar"/\1"quantum"/' "$AJ"; return 0; }
+
+# --- el guardián: al iniciar sesión, si la shell no abre, vuelve la oficial
+M1="# $NOMBRE: guardián"; M2="# fin de $NOMBRE"
+ini_quita(){ [ -f "$INI" ] || return 0; local n t; for n in "$NOMBRE" "$VIEJO"; do grep -qxF "# $n: guardián" "$INI" || continue
+  t=$(mktemp) && awk -v a="# $n: guardián" -v b="# fin de $n" '$0==a{f=1;next} $0==b{f=0;next} !f' "$INI" >"$t" && cat "$t" >"$INI"; rm -f "$t"; done; }
+# lo de las betas pasa al nombre nuevo: respaldo, datos y comando. Mover es inmediato y no deja copias a medias
+migra(){ local a=$HOME/respaldos-quantum/$VIEJO x
+  if [ -d "$a" ]; then if [ ! -e "$R" ]; then mv "$a" "$R"; else for x in original orbita.json; do [ -e "$a/$x" ] && [ ! -e "$R/$x" ] && mv "$a/$x" "$R/$x"; done; fi; fi
+  a=$(dirname "$DATOS")/$VIEJO; [ -d "$a" ] && [ ! -e "$DATOS" ] && mv "$a" "$DATOS"; return 0; }
+puente(){ [ -f "$BIN/$VIEJO" ] && ! grep -q "^# puente" "$BIN/$VIEJO" && grep -q "^NOMBRE=$VIEJO" "$BIN/$VIEJO" || return 0
+  printf '#!/bin/sh\n# puente: ahora se llama %s\nexec "$HOME/.local/bin/%s" "$@"\n' "$NOMBRE" "$NOMBRE" >"$BIN/$VIEJO.nuevo" && chmod 755 "$BIN/$VIEJO.nuevo" && mv "$BIN/$VIEJO.nuevo" "$BIN/$VIEJO"; }
+ini_pone(){ [ -f "$INI" ] || return 0; ini_quita; cp -p "$INI" "$DATOS/wayfire-user.ini.antes"
+  local t l="${NOMBRE//-/_}_guardian = $YO vigila"; t=$(mktemp)
+  if grep -q '^\[autostart\]' "$INI"; then awk -v a="$M1" -v l="$l" -v b="$M2" '{print} /^\[autostart\]/&&!h{print a;print l;print b;h=1}' "$INI" >"$t"
+  else { cat "$INI"; [ -z "$(tail -c1 "$INI")" ] || echo; printf '%s\n[autostart]\n%s\n%s\n' "$M1" "$l" "$M2"; } >"$t"; fi
+  cat "$t" >"$INI"; rm -f "$t"; }
+
+# --- la base: siempre sale del paquete oficial comprobado, no de /etc/xdg (ahí un parche viejo pudo meter mano)
+paquete(){ local v=$1 f=quantum-shell-$1-any.pkg.tar.zst d; d=$DATOS/$f; mkdir -p "$DATOS"
+  if ! echo "$(huella "$v")  $d" | sha256sum -c --quiet >/dev/null 2>&1; then
+    rm -f "$d"; cp "${ORBITA_CACHE:-/var/cache/pacman/pkg}/$f" "$d" 2>/dev/null || curl -fL --retry 2 -sS -o "$d" "$REPO/$f" || { rm -f "$d"; return 1; }
+    echo "$(huella "$v")  $d" | sha256sum -c --quiet >/dev/null 2>&1 || { rm -f "$d"; return 1; }
+  fi; echo "$d"; }
+limpia(){ local v=$1 a=$2 p t; p=$(paquete "$v") || return 1; t=$(mktemp -d "$C/quickshell/.$NOMBRE-XXXXXX") || return 1
+  bsdtar -xf "$p" -C "$t" etc/xdg/quickshell/quantum && [ -f "$t/etc/xdg/quickshell/quantum/shell.qml" ] && [ -s "$t/etc/xdg/quickshell/quantum/pam/password.conf" ] || { rm -rf "$t"; return 1; }
+  rm -rf "$a"; mv "$t/etc/xdg/quickshell/quantum" "$a" && rm -rf "$t" && printf 'capa %s\nbase %s\n' "$CAPA" "$v" >"$a/$SELLO"; }
+
+# cambia un texto exacto que debe estar UNA vez: cambia archivo viejo nuevo
+cambia(){ V="$2" N="$3" python3 - "$1" <<'P'
+import os,sys
+p=sys.argv[1]; s=open(p,encoding='utf-8').read(); v,n=os.environ['V'],os.environ['N']
+if s.count(v)!=1: sys.exit(f"  no coincide {p}: lo esperaba una vez y está {s.count(v)}")
+open(p,'w',encoding='utf-8').write(s.replace(v,n))
+P
+}
+parches(){ local d=$1
+  # la ficha del bloqueo dice la versión real, no una escrita a mano
+  cambia "$d/modules/lock/cards/FetchCard.qml" '    property string uptime: ""' '    property string uptime: ""
+    property string version: "Quantum Linux"
+    FileView { path: "/etc/os-release"; printErrors: false; onLoaded: { const m = text().match(/^VERSION_ID="?([^"\n]+)/m); if (m) card.version = "Quantum Linux " + m[1]; } }' &&
+  cambia "$d/modules/lock/cards/FetchCard.qml" 'I18n.t("Quantum Linux 2.7")' 'card.version' &&
+  # lo de la capa se carga aparte: si falla no arrastra a la shell
+  cp -r "$DATOS/capa/." "$d/" &&
+  cambia "$d/shell.qml" '                LazyLoader { active: Updates.rebootNeeded; RebootPrompt {} }' "                LazyLoader { active: Updates.rebootNeeded; RebootPrompt {} }
+                LazyLoader { active: true; source: Quickshell.shellDir + \"/modules/$VIEJO/Capa.qml\" }" &&
+  python3 "$DATOS/parches.py" "$d"
+}
+
+revisa(){ # todo lo que se comprueba antes de tocar algo
+  [ "$(id -u)" != 0 ] || [ -n "${ORBITA_PRUEBA:-}" ] || no "Córrelo sin sudo."
+  local v h p; v=$(ver); [ -n "$v" ] || no "Esto es solo para Quantum Linux. No cambié nada."
+  h=$(huella "$v"); [ -n "$h" ] || no "Tienes quantum-shell $v y esa versión no está probada (probadas: $(awk '{printf "%s ",$1}' <<<"$PROBADAS")). Si es anterior a la 3.0, actualiza Quantum primero. No cambié nada."
+  for p in qs quantum-shell-start bsdtar sha256sum curl python3 awk flock setsid; do command -v $p >/dev/null || no "Falta $p. No cambié nada."; done
+  [ "$(df -Pm "$HOME" | awk 'NR==2{print $4}')" -gt 400 ] || no "Necesito 400 MB libres. No cambié nada."
+  paquete "$v" >/dev/null || no "No pude conseguir el paquete oficial $v, o no es el que revisé. No cambié nada."
+}
+
+aplicar(){
+  enescritorio || no "Ábrelo desde una terminal del escritorio. En una TTY usa: $NOMBRE rescate"
+  candado; migra; mkdir -p "$DATOS" "$R" "$BIN" "$C/quickshell"
+  # si ya había otro programa con este nombre, se aparta
+  [ -f "$YO" ] && ! grep -q "^NOMBRE=$NOMBRE" "$YO" && mkdir -p "$R/sobras" && mv "$YO" "$R/sobras/$NOMBRE-$(date +%Y%m%d-%H%M%S)"
+  if [ -d "$AQUI/capa" ]; then rm -rf "$DATOS/capa" "$DATOS/fondos"; cp -r "$AQUI/capa" "$AQUI/fondos" "$AQUI/parches.py" "$DATOS/"; fi
+  [ -f "$DATOS/capa/modules/orbita/Capa.qml" ] && [ -f "$DATOS/parches.py" ] || no "Faltan archivos. Usa la carpeta completa. No cambié nada."
+  [ -f "$AQUI/quantum-cristal" ] && [ "$AQUI" != "$BIN" ] && cp "$AQUI/quantum-cristal" "$DATOS/quantum-cristal" && chmod +x "$DATOS/quantum-cristal"
+  revisa; local v n=$C/quickshell/.$NOMBRE-nuevo antes=$C/quickshell/.$NOMBRE-antes; v=$(ver)
+  # si un intento anterior se cortó a la mitad
+  if [ -d "$antes" ]; then if [ -f "$Q/shell.qml" ]; then mkdir -p "$R/sobras"; mv "$antes" "$R/sobras/$(date +%Y%m%d-%H%M%S)"; else rm -rf "$Q"; mv "$antes" "$Q"; fi; fi
+  echo "· Preparo la shell oficial $v"; limpia "$v" "$n" || { rm -rf "$n"; no "No pude preparar la base. No cambié nada."; }
+  parches "$n" || { rm -rf "$n"; no "Un fragmento no coincide. No cambié nada."; }
+  # respaldo del estado anterior: solo la primera vez, nunca se pisa
+  if [ ! -d "$R/original" ]; then
+    local o=$R/.original-$$; mkdir -p "$o" && cp -p "$AJ" "$INI" "$o/" 2>/dev/null
+    if [ -d "$Q" ]; then cp -a "$Q" "$o/quantum" && diff -rq "$Q" "$o/quantum" >/dev/null || { rm -rf "$o" "$n"; no "El respaldo falló. No cambié nada."; }; else : >"$o/sin-copia"; fi
+    [ -d "$HOME/respaldos-quantum/cristal" ] && cp -a "$HOME/respaldos-quantum/cristal" "$o/cristal-respaldo"
+    mv "$o" "$R/original" || { rm -rf "$n"; no "El respaldo falló. No cambié nada."; }; si "Respaldo: $R/original"
+  fi
+  [ "$AQUI" = "$BIN" ] || { cp "$AQUI/$NOMBRE" "$YO.nuevo" && chmod 755 "$YO.nuevo" && mv "$YO.nuevo" "$YO"; }
+  puente
+
+  echo "· Cambio la shell (la pantalla parpadea)"; cierra
+  [ -d "$Q" ] && mv "$Q" "$antes"; mv "$n" "$Q"
+  if ! { abre && firme; }; then
+    echo "✗ La base no abrió. Dejo todo como estaba."; timeout 6 qs -c quantum log --no-color 2>/dev/null | grep -iE 'error|caused' | tail -15
+    cierra; rm -rf "$Q"; [ -d "$antes" ] && mv "$antes" "$Q"; abre && si "Tu shell de antes está abierta." || echo "Cierra sesión y vuelve a entrar."; exit 1
+  fi
+  si "Base 3.0 abierta y estable."; ini_pone; fondos_pone
+  [ -f "$R/orbita.json" ] && [ ! -e "$C/quantum/orbita.json" ] && mv "$R/orbita.json" "$C/quantum/orbita.json"
+  if [ -d "$antes" ]; then if lacapa "$antes"; then rm -rf "$antes"; else mkdir -p "$R/sobras"; mv "$antes" "$R/sobras/$(date +%Y%m%d-%H%M%S)"; fi; fi
+
+  # Cristal es un componente aparte: si falla, la base se queda
+  local c=$DATOS/quantum-cristal; [ -x "$c" ] || c=$CR
+  if [ -x "$c" ]; then echo "· Pongo Cristal encima"; "$c" aplicar >"$DATOS/cristal.log" 2>&1 8>&-; local s=$?
+    if [ $s = 0 ]; then cierra; abre; for _ in $(seq 20); do case "$(cristal)" in *'"lista":true'*) break;; esac; sleep 1; done; firme || s=1; fi
+    case "$s$(cristal)" in
+      0*'"lista":true'*) si "Cristal funcionando."
+        grep -qs '"launcher": *"pulsar"' "$HOME"/respaldos-quantum/shell-2.7-*/settings.json && timeout 5 qs -c quantum ipc call settings set layout.launcher '"pulsar"' >/dev/null 2>&1;;
+      0*'"encaja":false'*) echo "! Cristal está puesto, pero tu estilo actual no es Caelestial con dock abajo. Sigue la barra de Quantum.";;
+      *) echo "! Cristal no arrancó. Lo quito y dejo la base 3.0. Detalle: $DATOS/cristal.log"; tail -8 "$DATOS/cristal.log"; "$c" restaurar >/dev/null 2>&1 8>&-; base_sola "$v" || no "Usa: $NOMBRE rescate";;
+    esac
+  else echo "! No encontré Cristal: queda solo la base."; fi
+  echo; si "$TITULO $CAPA $AUTOR está listo. Estado: $NOMBRE estado · Volver: $NOMBRE restaurar · Pantalla negra: Ctrl+Alt+F3 y «~/.local/bin/$NOMBRE rescate»"
+}
+
+carpeta_fondos(){ local f; for f in "$HOME/Pictures/Wallpapers" "$HOME/Imágenes/Fondos"; do [ -d "$f" ] && { echo "$f"; return; }; done; echo "$HOME/Pictures/Wallpapers"; }
+VISTAS="quasar.png ola.png horizonte.png pulsar.png quasar-borroso.jpg ola-borroso.jpg horizonte-borroso.jpg pulsar-borroso.jpg"
+# los fondos de las betas se van, salvo el que tengas puesto
+viejos_fuera(){ local d x; for d in "$HOME/Pictures/Wallpapers" "$HOME/Imágenes/Fondos"; do for x in $VISTAS; do
+  [ -f "$d/$VIEJO-$x" ] && ! grep -qsF "$VIEJO-$x" "$AJ" "$C/quantum/orbita.json" && rm -f "$d/$VIEJO-$x"; done; done; return 0; }
+fondos_pone(){ local f; f=$(carpeta_fondos); mkdir -p "$f" && cp "$DATOS"/fondos/"$NOMBRE"-* "$f/" 2>/dev/null; viejos_fuera; return 0; }
+fondos_quita(){ local d x; for d in "$HOME/Pictures/Wallpapers" "$HOME/Imágenes/Fondos"; do for x in $VISTAS; do rm -f "$d/$NOMBRE-$x" "$d/$VIEJO-$x"; done; done; rmdir "$HOME/Pictures/Wallpapers" "$HOME/Pictures" 2>/dev/null; return 0; }
+
+base_sola(){ # la oficial con la capa, sin Cristal
+  local n=$C/quickshell/.$NOMBRE-nuevo; limpia "$1" "$n" && parches "$n" || { rm -rf "$n"; return 1; }
+  menu_seguro; cierra; rm -rf "$Q"; mv "$n" "$Q"; abre; }
+
+restaurar(){
+  migra; [ -d "$R/original" ] || no "No hay nada que restaurar."
+  enescritorio || no "En una TTY usa: $NOMBRE rescate"; candado
+  [ -f "$Q/services/Cristal.qml" ] && [ -x "$CR" ] && "$CR" restaurar >"$DATOS/cristal.log" 2>&1 8>&-
+  ini_quita; cierra; fondos_quita
+  # tus disposiciones guardadas se apartan; si vuelves a poner la capa, regresan
+  [ -f "$C/quantum/orbita.json" ] && mv -f "$C/quantum/orbita.json" "$R/orbita.json"
+  if lacapa; then rm -rf "$Q"; elif [ -d "$Q" ]; then mkdir -p "$R/sobras"; mv "$Q" "$R/sobras/$(date +%Y%m%d-%H%M%S)"; fi
+  [ -d "$R/original/quantum" ] && cp -a "$R/original/quantum" "$Q"
+  [ -f "$R/original/settings.json" ] && cp -p "$R/original/settings.json" "$AJ"
+  [ -f "$R/original/wayfire-user.ini" ] && cp -p "$R/original/wayfire-user.ini" "$INI"
+  if [ -d "$R/original/cristal-respaldo" ]; then rm -rf "$HOME/respaldos-quantum/cristal"; cp -a "$R/original/cristal-respaldo" "$HOME/respaldos-quantum/cristal"; fi
+  mkdir -p "$R/usados"; mv "$R/original" "$R/usados/$(date +%Y%m%d-%H%M%S)"
+  abre && si "Todo quedó como antes de $TITULO." || echo "Los archivos quedaron como antes. Cierra sesión y vuelve a entrar."
+}
+
+rescate(){ # sirve desde una TTY: deja la shell oficial, sin la capa ni Cristal. No borra nada.
+  candado; migra; ini_quita; menu_seguro; enescritorio && cierra
+  if [ -d "$Q" ]; then mkdir -p "$R/rescatada"; local d; d=$R/rescatada/$(date +%Y%m%d-%H%M%S); mv "$Q" "$d" && si "Aparté tu shell en $d"; fi
+  local v; v=$(ver); mkdir -p "$C/quickshell"
+  # si la del sistema fue alterada se usa una copia limpia; si no, manda la del sistema
+  if [ -n "$(huella "$v")" ] && limpia "$v" "$C/quickshell/.$NOMBRE-nuevo" 2>/dev/null; then
+    rm -f "$C/quickshell/.$NOMBRE-nuevo/$SELLO"
+    if diff -rq "$C/quickshell/.$NOMBRE-nuevo" "$SYS" >/dev/null 2>&1; then rm -rf "$C/quickshell/.$NOMBRE-nuevo"; else mv "$C/quickshell/.$NOMBRE-nuevo" "$Q"; fi; fi
+  if enescritorio; then abre && si "Quantum oficial abierta." || echo "Reinicia el PC."; else si "Listo. Reinicia el PC y abrirá Quantum oficial."; fi
+}
+
+vigila(){ # lo corre Wayfire al iniciar sesión. En un equipo lento abrir puede pasar de 15 s: espera 60 y confirma
+  lacapa || exit 0; local i; for i in $(seq "${ORBITA_GUARDIA:-30}"); do sleep 2; viva && exit 0; done
+  sleep 5; viva && exit 0; mkdir -p "$DATOS"
+  { date; echo "La shell no abrió. Vuelvo a la oficial."; timeout 6 qs -c quantum log --no-color 2>/dev/null | tail -60; } >>"$DATOS/caidas.log" 2>&1
+  rescate >>"$DATOS/caidas.log" 2>&1 && notify-send -a Quantum "Volví a la shell oficial" "$TITULO no abrió. Detalle: $DATOS/caidas.log" 2>/dev/null; }
+
+aviso(){ lacapa || exit 0; local b v; b=$(base_de); v=$(ver); [ -z "$v" ] || [ "$b" = "$v" ] && exit 0
+  notify-send -a Quantum "Quantum actualizó su shell" "Tu capa sigue sobre la $b y ya está la $v. Actualiza $TITULO cuando haya una versión probada." ; }
+
+estado(){ local v b; v=$(ver); echo "$TITULO $CAPA $AUTOR"; echo "quantum-shell instalada: ${v:-no está}"
+  if lacapa; then b=$(base_de); echo "base de tu escritorio:  $b$([ "$b" = "$v" ] || echo '  ← distinta de la instalada')"; elif [ -d "$Q" ]; then echo "base de tu escritorio:  una copia en ~/.config sin la capa"; else echo "base de tu escritorio:  la del sistema"; fi
+  if viva; then echo "shell:                  abierta"; else echo "shell:                  no contesta"; fi
+  echo "Cristal:                $(cristal | grep -o '"cristal":.*"encaja":[a-z]*' || echo apagado)"
+  echo "guardián:               $(grep -qsxF -e "$M1" -e "# $VIEJO: guardián" "$INI" && echo activo || echo apagado)"
+  echo "respaldo original:      $([ -d "$R/original" ] && echo "$R/original" || echo 'no hay')"
+  local w; w=$(timeout 5 qs -c quantum ipc call orbita estado 2>/dev/null | grep '^{'); echo "widgets:                ${w:-sin respuesta}"
+  w=$(ls -1t "${XDG_CACHE_HOME:-$HOME/.cache}/quickshell/crashes" 2>/dev/null | head -1); [ -z "$w" ] || echo "última caída:           $w ($(ls "${XDG_CACHE_HOME:-$HOME/.cache}/quickshell/crashes" | wc -l) en total)"
+  local h; h=$(grep -lsE 'quickshell/quantum' /etc/pacman.d/hooks/*.hook 2>/dev/null); [ -z "$h" ] || { echo "! hooks viejos que modifican /etc/xdg:"; sed 's/^/    /' <<<"$h"; }
+  timeout 6 qs -c quantum log --no-color 2>/dev/null | grep -m1 -o 'Quickshell was built against Qt [0-9.]* but the system has updated to Qt [0-9.]*' | sed 's/^/! /'; return 0; }
+
+informe(){ # junta lo necesario para buscar una caída. No incluye tus ajustes ni tus archivos
+  local t d c; t=$(mktemp -d); d=$t/$NOMBRE-informe; mkdir -p "$d/caidas"; estado >"$d/estado.txt" 2>&1
+  pacman -Q quickshell qt6-base qt6-declarative mesa wayfire quantum-shell >"$d/paquetes.txt" 2>&1
+  timeout 8 qs -c quantum log --no-color 2>/dev/null | tail -300 >"$d/shell.log"
+  journalctl --user -b --no-pager -t quantum-shell-start >"$d/arranque.log" 2>&1
+  coredumpctl --no-pager info quickshell 2>/dev/null | tail -150 >"$d/core.txt"
+  c="${XDG_CACHE_HOME:-$HOME/.cache}/quickshell/crashes"; for x in $(ls -1t "$c" 2>/dev/null | head -4); do mkdir -p "$d/caidas/$x"; find "$c/$x" -type f -size -12M -exec cp {} "$d/caidas/$x/" \;; done
+  cp "$DATOS"/*.log "$d/" 2>/dev/null; tar -czf "$HOME/$NOMBRE-informe.tar.gz" -C "$t" $NOMBRE-informe; rm -rf "$t"; si "Súbeme ~/$NOMBRE-informe.tar.gz ($(du -h "$HOME/$NOMBRE-informe.tar.gz" | cut -f1))"; }
+
+foto(){ local p i; for p in wayfire quantum-cristal qs cava; do for i in $(pgrep -x "$p"); do awk -v n="$p" '{sub(/^.*\) /,""); print "cpu",n,$12+$13}' "/proc/$i/stat"; awk -v n="$p" '/^Pss:/{print "pss",n,$2}' "/proc/$i/smaps_rollup"; done; done 2>/dev/null
+  awk '/^cpu /{print "tot","x",$2+$3+$4+$5+$6+$7+$8+$9; print "ocio","x",$5+$6} /^processes/{print "forks","x",$2}' /proc/stat; }
+medir(){ local s=${1:-60} a b; a=$(mktemp); b=$(mktemp); echo "Mido $s s. No muevas nada."; foto >"$a"; sleep "$s"; foto >"$b"
+  awk -v s="$s" -v n="$(nproc)" 'NR==FNR{v[$1$2]+=$3;next} {w[$1$2]+=$3; if($1=="cpu"||$1=="pss")k[$2]=1} END{for(i in k){c=(w["cpu"i]-v["cpu"i])/s; printf "%-16s %6.2f %% de un núcleo  (%5.2f %% del procesador)  %4.0f MB\n",i,c,c/n,w["pss"i]/1024; t+=c; m+=w["pss"i]/1024}
+   printf "%-16s %6.2f %% de un núcleo  (%5.2f %% del procesador)  %4.0f MB\nprocesador ocupado por todo: %.1f %%\nprocesos nuevos por segundo: %.1f\n","TOTAL",t,t/n,m,100-(w["ociox"]-v["ociox"])*100/(w["totx"]-v["totx"]),(w["forksx"]-v["forksx"])/s}' "$a" "$b"; rm -f "$a" "$b"; }
+
+case "${1:-}" in
+  aplicar|restaurar|rescate|vigila|aviso|estado|informe) "$1";;
+  medir) medir "${2:-60}";;
+  *) echo "uso: $NOMBRE aplicar | restaurar | estado | medir [segundos] | informe | rescate";;
+esac
