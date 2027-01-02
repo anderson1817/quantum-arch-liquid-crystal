@@ -41,7 +41,7 @@ Real captures from Root's laptop, an Intel Celeron N4020 with 8 GB of RAM.
 <td width="50%"><img src="screenshots/widgets.png" alt="Widget layouts"><br><b>Layouts</b><br>Four ready to use. Save yours, export it, share it.</td>
 </tr>
 <tr>
-<td><img src="screenshots/widget-editor.png" alt="Widget editor in the test desktop"><br><b>Widget editor</b><br>Move, resize, restyle, undo and redo.</td>
+<td><img src="screenshots/widget-editor.png" alt="Widget editor in the test desktop"><br><b>Widget editor</b><br>Move, resize, restyle, undo and redo. Shown in the test desktop.</td>
 <td><img src="screenshots/cursors.png" alt="Glass cursors"><br><b>Cursors</b><br>A set of glass cursors, plus the ones you add.</td>
 </tr>
 <tr>
