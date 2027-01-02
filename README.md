@@ -4,7 +4,7 @@
 
 <br>
 
-[![Release](https://img.shields.io/github/v/release/anderson1817/quantum-arch-liquid-crystal?include_prereleases&label=release&color=e5484d)](../../releases)
+[![Version](https://img.shields.io/badge/version-6.0--rc3-e5484d)](CHANGELOG.md)
 ![Quantum](https://img.shields.io/badge/Quantum%20Linux-3.0-e5484d?logo=archlinux&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust%20%2B%20QML-111111?logo=rust)
 ![License](https://img.shields.io/badge/license-GPL--3.0-111111)
@@ -66,7 +66,7 @@ It must say `quantum-shell 1.0.0-117`.
 **2. Install.** Paste this. It asks for no password:
 
 ```bash
-cd ~ && curl -fL -o quantum-glass.tar.gz https://github.com/anderson1817/quantum-arch-liquid-crystal/releases/download/v6.0-rc3/quantum-glass.tar.gz && tar -xzf quantum-glass.tar.gz && bash quantum-glass/quantum-glass aplicar
+cd ~ && curl -fL -o quantum-glass.tar.gz https://github.com/anderson1817/quantum-arch-liquid-crystal/raw/main/download/quantum-glass.tar.gz && tar -xzf quantum-glass.tar.gz && bash quantum-glass/quantum-glass aplicar
 ```
 
 **3. Wait about a minute.** The screen blinks, which is normal. It is ready when you read:

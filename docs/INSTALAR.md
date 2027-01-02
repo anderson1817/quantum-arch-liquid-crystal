@@ -27,7 +27,7 @@ Si te equivocas no pasa nada: con otra versión el instalador se detiene sin cam
 Pega todo esto y pulsa `Enter`:
 
 ```bash
-cd ~ && curl -fL -o quantum-glass.tar.gz https://github.com/anderson1817/quantum-arch-liquid-crystal/releases/download/v6.0-rc3/quantum-glass.tar.gz && tar -xzf quantum-glass.tar.gz && bash quantum-glass/quantum-glass aplicar
+cd ~ && curl -fL -o quantum-glass.tar.gz https://github.com/anderson1817/quantum-arch-liquid-crystal/raw/main/download/quantum-glass.tar.gz && tar -xzf quantum-glass.tar.gz && bash quantum-glass/quantum-glass aplicar
 ```
 
 ## Paso 3: espera un minuto
